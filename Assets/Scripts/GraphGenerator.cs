@@ -1,30 +1,48 @@
-using System;
 using UnityEngine;
 
 [RequireComponent(typeof(MeshFilter), typeof(MeshRenderer))]
 public class GraphGenerator : MonoBehaviour
 {
-    [Header("Résolution / Domaine")]
-    [Range(5, 80)]
-    public int size = 25;
+    [Header("Résolution")]
+    [Range(5, 100)]
+    public int size = 60;
 
-    [Range(0.01f, 2f)]
+    [Header("Paramètre mathématique")]
+    [Range(0.1f, 5f)]
     public float a = 1f;
 
-    public enum FunctionType { Paraboloid, Saddle, Wave, Custom }
+    public enum FunctionType
+    {
+        Paraboloid,
+        Saddle,
+        Wave,
+        Custom
+    }
+
+    [Header("Fonction actuelle")]
     public FunctionType currentFunction = FunctionType.Paraboloid;
 
-    [Header("Présentation AR (mètres)")]
-    public float targetWidthMeters = 0.30f;
-    public float targetHeightMeters = 0.10f;
+    [Header("Dimensions du graphe")]
+    [Tooltip("Largeur totale sur X")]
+    public float graphWidth = 0.40f;
+
+    [Tooltip("Profondeur totale sur Z")]
+    public float graphDepth = 0.40f;
+
+    [Tooltip("Échelle verticale générale")]
+    public float verticalScale = 0.08f;
+
+    [Tooltip("Si activé, le graphe repose sur le sol (minY = 0)")]
     public bool clampToGround = true;
 
-    [Header("Option A (hauteur constante, forme visible)")]
-    [Range(1f, 12f)]
-    public float gain = 6f;
+    [Header("Onde")]
+    public float waveFrequency = 2f;
 
-    [Header("Custom Builder")]
+    [Header("Mode personnalisé")]
     public CustomFunctionProvider customProvider;
+
+    [Header("Matériau")]
+    public Material graphMaterial;
 
     private Mesh mesh;
     private MeshFilter meshFilter;
@@ -35,124 +53,142 @@ public class GraphGenerator : MonoBehaviour
         meshFilter = GetComponent<MeshFilter>();
         meshRenderer = GetComponent<MeshRenderer>();
 
-        if (customProvider == null)
-            customProvider = GetComponent<CustomFunctionProvider>();
+        // Crée UN SEUL mesh
+        mesh = new Mesh();
+        mesh.name = "GraphMesh";
+        meshFilter.mesh = mesh;
 
-        Material mat = new Material(Shader.Find("Sprites/Default"));
-        meshRenderer.material = mat;
+        // Matériau
+        if (graphMaterial != null)
+        {
+            meshRenderer.material = graphMaterial;
+        }
 
         GenerateGraph();
     }
 
     public void GenerateGraph()
     {
-        mesh = new Mesh { name = "GraphMesh" };
+        if (meshFilter == null)
+            meshFilter = GetComponent<MeshFilter>();
 
-        int count = (2 * size + 1);
-        int vertCount = count * count;
+        if (meshRenderer == null)
+            meshRenderer = GetComponent<MeshRenderer>();
 
-        Vector3[] vertices = new Vector3[vertCount];
-        Color[] colors = new Color[vertCount];
-
-        float halfH = targetHeightMeters * 0.5f;
-
-        // vertices
-        for (int xi = 0; xi < count; xi++)
+        if (mesh == null)
         {
-            for (int zi = 0; zi < count; zi++)
+            mesh = new Mesh();
+            mesh.name = "GraphMesh";
+            meshFilter.mesh = mesh;
+        }
+
+        mesh.Clear();
+
+        int count = size + 1;
+
+        Vector3[] vertices = new Vector3[count * count];
+        Color[] colors = new Color[count * count];
+        Vector2[] uvs = new Vector2[count * count];
+
+        float minY = float.PositiveInfinity;
+        float maxY = float.NegativeInfinity;
+
+        float halfWidth = graphWidth * 0.5f;
+        float halfDepth = graphDepth * 0.5f;
+
+        // Génération des sommets
+        for (int x = 0; x < count; x++)
+        {
+            for (int z = 0; z < count; z++)
             {
-                int x = xi - size;
-                int z = zi - size;
+                // normalisé entre -1 et 1
+                float nx = Mathf.Lerp(-1f, 1f, (float)x / size);
+                float nz = Mathf.Lerp(-1f, 1f, (float)z / size);
 
-                float nx = (float)x / (2f * size); // -0.5..0.5
-                float nz = (float)z / (2f * size); // -0.5..0.5
+                float rawY = ComputeRaw(nx, nz);
+                float y = rawY * verticalScale;
 
-                float raw = ComputeRaw(nx, nz);               // dépend de a / custom
-                float y = (float)Math.Tanh(raw * gain) * halfH;
+                int index = x * count + z;
 
-                int idx = xi * count + zi;
-                vertices[idx] = new Vector3(nx, y, nz);
+                vertices[index] = new Vector3(nx * halfWidth, y, nz * halfDepth);
+                uvs[index] = new Vector2((float)x / size, (float)z / size);
+
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
             }
         }
 
-        // clamp to ground
+        // Pose le graphe sur le plan
         if (clampToGround)
         {
-            float minY = float.PositiveInfinity;
             for (int i = 0; i < vertices.Length; i++)
-                minY = Mathf.Min(minY, vertices[i].y);
-
-            for (int i = 0; i < vertices.Length; i++)
+            {
                 vertices[i].y -= minY;
+            }
+
+            maxY -= minY;
+            minY = 0f;
         }
 
-        // colors
-        float cMin = float.PositiveInfinity;
-        float cMax = float.NegativeInfinity;
+        // Couleurs selon hauteur
         for (int i = 0; i < vertices.Length; i++)
         {
-            cMin = Mathf.Min(cMin, vertices[i].y);
-            cMax = Mathf.Max(cMax, vertices[i].y);
-        }
-
-        for (int i = 0; i < vertices.Length; i++)
-        {
-            float t = Mathf.InverseLerp(cMin, cMax, vertices[i].y);
+            float t = Mathf.InverseLerp(minY, maxY, vertices[i].y);
             colors[i] = Color.Lerp(Color.cyan, Color.red, t);
         }
 
-        // triangles (double face)
-        int faceCount = (count - 1) * (count - 1);
-        int[] triangles = new int[faceCount * 12];
-        int triIdx = 0;
+        // Triangles (UNE seule face)
+        int[] triangles = new int[size * size * 6];
+        int triIndex = 0;
 
-        for (int xi = 0; xi < count - 1; xi++)
+        for (int x = 0; x < size; x++)
         {
-            for (int zi = 0; zi < count - 1; zi++)
+            for (int z = 0; z < size; z++)
             {
-                int a0 = xi * count + zi;
-                int a1 = xi * count + zi + 1;
-                int b0 = (xi + 1) * count + zi;
-                int b1 = (xi + 1) * count + zi + 1;
+                int i0 = x * count + z;
+                int i1 = i0 + 1;
+                int i2 = (x + 1) * count + z;
+                int i3 = i2 + 1;
 
-                triangles[triIdx++] = a0; triangles[triIdx++] = b0; triangles[triIdx++] = a1;
-                triangles[triIdx++] = a1; triangles[triIdx++] = b0; triangles[triIdx++] = b1;
+                triangles[triIndex++] = i0;
+                triangles[triIndex++] = i2;
+                triangles[triIndex++] = i1;
 
-                triangles[triIdx++] = a0; triangles[triIdx++] = a1; triangles[triIdx++] = b0;
-                triangles[triIdx++] = a1; triangles[triIdx++] = b1; triangles[triIdx++] = b0;
+                triangles[triIndex++] = i1;
+                triangles[triIndex++] = i2;
+                triangles[triIndex++] = i3;
             }
         }
 
         mesh.vertices = vertices;
         mesh.triangles = triangles;
         mesh.colors = colors;
+        mesh.uv = uvs;
         mesh.RecalculateNormals();
         mesh.RecalculateBounds();
 
-        meshFilter.mesh = mesh;
-
-        transform.localScale = Vector3.one * targetWidthMeters;
+        Debug.Log($"✅ Graphe généré : {currentFunction}, a = {a}");
     }
 
-    float ComputeRaw(float nx, float nz)
+    float ComputeRaw(float x, float z)
     {
         switch (currentFunction)
         {
             case FunctionType.Paraboloid:
-                return a * (nx * nx + nz * nz);
+                // Comme ton image : z = a(x² + y²)
+                return a * 0.4f * (x * x + z * z);
 
             case FunctionType.Saddle:
-                return a * (nx * nx - nz * nz);
+                return a * 0.4f * (x * x - z * z);
 
             case FunctionType.Wave:
-                // a = fréquence (visible même avec hauteur constante)
-                float freq = Mathf.Lerp(1f, 6f, Mathf.InverseLerp(0.1f, 2f, a));
-                return Mathf.Sin(freq * nx * Mathf.PI * 2f) * Mathf.Cos(freq * nz * Mathf.PI * 2f);
+                // ici a agit sur l’amplitude
+                return a * Mathf.Sin(waveFrequency * x) * Mathf.Cos(waveFrequency * z);
 
             case FunctionType.Custom:
-                // IMPORTANT: ici a agit comme "intensité" globale du builder
-                if (customProvider == null) return 0f;
-                return a * customProvider.ComputeRaw(nx, nz);
+                if (customProvider != null)
+                    return a * customProvider.ComputeRaw(x, z);
+                return 0f;
 
             default:
                 return 0f;
